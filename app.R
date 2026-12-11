@@ -58,7 +58,7 @@ ui <- page_sidebar(
     span(class = "brand-divider"),
     span(class = "brand-office", "Institutional Effectiveness")
   ),
-  window_title = "Spring 2027 Census Clean-Up",
+  window_title = "Census Cleanup",
   theme = bs_theme(
     version = 5, bg = "#f5f6f8", fg = "#192b3c", primary = "#a52135",
     base_font = c("Source Sans 3", "Arial", "sans-serif"),
@@ -77,23 +77,12 @@ ui <- page_sidebar(
       tags$p(class = "help-copy", "Leave blank to show all returned students."),
       uiOutput("population_status"),
       actionButton("clear_population", "Clear list", class = "btn-sm btn-outline-secondary")
-    ),
-    div(
-      class = "sidebar-section",
-      tags$h3("Data refresh"),
-      tags$p(
-        class = "help-copy",
-        "Current-term records load from Edify when you open the app. Refresh to retrieve the latest results."
-      ),
-      actionButton("refresh_data", "Refresh data", icon = icon("rotate"), class = "btn-primary w-100"),
-      uiOutput("load_status"),
-      uiOutput("load_error")
     )
   ),
   tags$head(tags$link(rel = "stylesheet", type = "text/css", href = "styles.css")),
   div(
     class = "page-heading",
-    tags$h1("Spring 2027 Census Clean-Up"),
+    tags$h1("Census Cleanup"),
     tags$p("Review course activity, student accounts, and housing for census follow-up.")
   ),
   uiOutput("source_notice"),
@@ -103,7 +92,6 @@ ui <- page_sidebar(
       "Canvas activity", value = "canvas",
       div(
         class = "tab-intro",
-        tags$p("One record per student and Canvas course, using the supplied query."),
         tags$p(
           class = "help-copy",
           "Course activity means at least one student has recorded work. ",
@@ -115,7 +103,6 @@ ui <- page_sidebar(
         div(
           class = "filter-grid canvas-filters",
           textInput("canvas_search", "Student ID or section", placeholder = "Search records"),
-          selectInput("canvas_term", "Term", choices = c("All returned terms" = "all")),
           flag_input("course_activity", "Course has recorded activity"),
           flag_input("student_work", "Student has submitted work")
         ),
@@ -149,7 +136,6 @@ ui <- page_sidebar(
       "Student accounts & housing", value = "accounts",
       div(
         class = "tab-intro",
-        tags$p("Account indicators and the housing status returned by the supplied query."),
         tags$p(
           class = "help-copy",
           "Housing record means a housing status was found. Read the status to assess check-in. ",
@@ -164,7 +150,7 @@ ui <- page_sidebar(
           flag_input("account_has_charges", "Has charges"),
           flag_input("account_student_payment", "Student payment"),
           flag_input("account_has_fin_aid", "Aid / exemption / contract"),
-          flag_input("account_has_balance", "Positive balance"),
+          flag_input("account_has_balance", "Current balance"),
           flag_input("account_housing_charges", "Housing charges"),
           flag_input("account_in_housing", "Housing record"),
           selectInput("housing_status", "Housing status", choices = c("All statuses" = "all"))
@@ -190,10 +176,54 @@ ui <- page_sidebar(
           tags$li("Has charges excludes HOU and RFD charge categories. Housing charges uses the HOU charge category. Both flags require a positive net amount."),
           tags$li("Student payment requires the supplied ACH/CSH categories and detail-code list to have a positive net amount. Reversals can change this flag."),
           tags$li("Aid / exemption / contract is the has_fin_aid field. It includes payment entries with F-prefixed, EXM, or CNT categories. Scholarships are grouped into this flag according to the supplied coding."),
-          tags$li("Positive balance indicates a summed current-term balance greater than zero. The query returns a flag rather than the balance amount."),
+          tags$li("Current balance is TRUE when the student owes more than $0 for the selected term."),
           tags$li("Housing record is the in_housing field. TRUE means a nonmissing housing status was joined. The source value 'false' is displayed as 'No housing record' in the status column."),
-          tags$li("The query starts from student account transactions. Students without matching current-term transactions may be absent. A missing record requires follow-up."),
-          tags$li("The latest housing row is ranked per student across current terms. Confirm the current-term setup when reviewing multiple terms. All source rows are retained, including multiple housing-status rows for a student.")
+          tags$li("The query starts from student account transactions. A student with no transactions for the selected term can be absent from this tab."),
+          tags$li("Housing status comes from the latest housing record for the student in the same term as the account transactions.")
+        )
+      )
+    ),
+    nav_panel(
+      "About & how to use", value = "about",
+      div(
+        class = "tab-intro",
+        tags$p(
+          "Census Cleanup helps the Registrar review students who have not responded to census check-in. ",
+          "Opening the app loads the latest available records from Edify. ",
+          "The heading shows the term reported by Canvas."
+        ),
+
+        tags$h3("How to review a student list"),
+        tags$ol(
+          tags$li(
+            "Paste student IDs into Student list, one per line or separated by commas. ",
+            "The list applies to both review tabs. Leave it blank to see all returned records."
+          ),
+          tags$li(
+            "On Canvas activity, set Course has recorded activity to TRUE and ",
+            "Student has submitted work to FALSE to find courses where other students have recorded work. ",
+            "Use Reset tab filters to see each student's other courses."
+          ),
+          tags$li(
+            "On Student accounts & housing, review payments, aid, and current balance. ",
+            "Read Housing status to see whether a check-in was recorded."
+          ),
+          tags$li(
+            "Download filtered CSV exports all matching rows from the open tab. ",
+            "Reset tab filters resets that tab. Clear list removes the student ID ",
+            "restriction from both review tabs."
+          )
+        ),
+
+        tags$h3("Why the student counts can differ"),
+        tags$p(
+          "Canvas counts each student with a matching course enrollment once. ",
+          "A student in three displayed courses contributes three course enrollment records."
+        ),
+        tags$p(
+          "Student accounts & housing counts each student with a term account transaction once. ",
+          "With Has charges set to All, students can appear even if their only ",
+          "transaction was a payment or credit."
         )
       )
     )
@@ -202,36 +232,29 @@ ui <- page_sidebar(
 
 server <- function(input, output, session) {
   snapshot <- reactiveVal(NULL)
+  output$term_label <- renderText({
+    terms <- unique(stats::na.omit(snapshot()$canvas$term_desc))
+    if (length(terms) == 1L) paste("·", terms) else ""
+  })
   error_message <- reactiveVal(NULL)
   ids <- reactive(parse_student_ids(input$student_ids))
 
-  # An action button starts at zero. ignoreNULL = FALSE loads on startup too.
-  observeEvent(input$refresh_data, {
-    error_message(NULL)
-    withProgress(message = "Loading census review data", value = 0.2, {
-      result <- tryCatch(load_database(), error = function(error) {
-        message("Census Clean-Up could not load Edify data: ", conditionMessage(error))
-        error_message("Could not load data from Edify. Click Refresh data to retry.")
-        NULL
+  session$onFlushed(function() {
+    withProgress(message = "Loading census review data", value = 0.2, session = session, {
+      tryCatch(snapshot(load_database()), error = function(error) {
+        message("Census Cleanup could not load Edify data: ", conditionMessage(error))
+        error_message("Could not load data from Edify. Reload this page to try again.")
       })
-      if (!is.null(result)) snapshot(result)
     })
-  }, ignoreNULL = FALSE)
+  }, once = TRUE)
 
   observeEvent(snapshot(), {
     data <- snapshot()
-    terms <- sort(unique(stats::na.omit(data$canvas$term_desc)))
     statuses <- sort(unique(stats::na.omit(data$accounts$housing_status)))
     status_labels <- statuses
     status_labels[tolower(status_labels) == "false"] <- "No housing record"
-    selected_term <- input$canvas_term
-    if (is.null(selected_term) || !selected_term %in% terms) selected_term <- "all"
     selected_status <- input$housing_status
     if (is.null(selected_status) || !selected_status %in% statuses) selected_status <- "all"
-    updateSelectInput(
-      session, "canvas_term", choices = c("All returned terms" = "all", setNames(terms, terms)),
-      selected = selected_term
-    )
     updateSelectInput(
       session, "housing_status", choices = c("All statuses" = "all", setNames(statuses, status_labels)),
       selected = selected_status
@@ -242,7 +265,6 @@ server <- function(input, output, session) {
 
   observeEvent(input$reset_canvas, {
     updateTextInput(session, "canvas_search", value = "")
-    updateSelectInput(session, "canvas_term", selected = "all")
     updateSelectInput(session, "course_activity", selected = "all")
     updateSelectInput(session, "student_work", selected = "all")
   })
@@ -259,7 +281,7 @@ server <- function(input, output, session) {
     req(snapshot())
     snapshot()$canvas %>%
       scope_students(ids()) %>%
-      filter_canvas(input$canvas_term, input$course_activity, input$student_work, input$canvas_search)
+      filter_canvas("all", input$course_activity, input$student_work, input$canvas_search)
   })
 
   account_data <- reactive({
@@ -270,44 +292,18 @@ server <- function(input, output, session) {
       filter_accounts(values, input$housing_status, input$account_search)
   })
 
-  output$load_status <- renderUI({
-    data <- snapshot()
-    if (is.null(data)) return(div(class = "load-status", "No data loaded"))
-    div(
-      class = "load-status", tags$strong("Edify"), tags$br(),
-      "Loaded ", format(data$loaded_at, "%b %d, %Y · %I:%M %p %Z", tz = "America/Denver"),
-      tags$br(), tags$small("Load time reflects this app's snapshot.")
-    )
-  })
-
-  output$load_error <- renderUI({
-    req(error_message())
-    div(
-      class = "load-error", role = "alert", error_message(),
-      if (!is.null(snapshot())) tags$p("The previously loaded snapshot is still displayed.")
-    )
-  })
-
   output$source_notice <- renderUI({
+    if (!is.null(error_message())) {
+      return(div(class = "load-error", role = "alert", error_message()))
+    }
     data <- snapshot()
     if (is.null(data)) {
-      if (!is.null(error_message())) return(NULL)
       return(div(
         class = "source-notice", role = "status",
-        "Loading current-term records from Edify…"
+        "Loading census records from Edify…"
       ))
     }
-    notes <- tagList()
-    missing_ids <- sum(is.na(data$canvas$student_id)) + sum(is.na(data$accounts$student_id))
-    missing_sections <- sum(is.na(data$canvas$section_id))
-    if (missing_ids > 0 || missing_sections > 0) {
-      notes <- tagAppendChildren(notes, div(
-        class = "source-notice", role = "status",
-        paste(missing_ids, "source rows have no student ID and", missing_sections,
-              "Canvas rows have no section ID. Review the source mappings.")
-      ))
-    }
-    notes
+    NULL
   })
 
   output$population_status <- renderUI({
@@ -327,9 +323,9 @@ server <- function(input, output, session) {
     data <- canvas_data()
     div(
       class = "metrics",
-      metric("Students shown", student_count(data), "Distinct student IDs in filtered results"),
-      metric("Course records", nrow(data), "Student and course combinations"),
-      metric("No recorded work", sum(data$has_submitted_work %in% FALSE), "Course records with student work = FALSE")
+      metric("Students enrolled", student_count(data), "Students with at least one Canvas enrollment matching your filters, counted once."),
+      metric("Course enrollment records", nrow(data), "One record per student per Canvas course shown."),
+      metric("No recorded work", sum(data$has_submitted_work %in% FALSE), "Course enrollment records where the student has no qualifying submission or ungraded discussion post.")
     )
   })
 
@@ -337,14 +333,17 @@ server <- function(input, output, session) {
     data <- account_data()
     div(
       class = "metrics",
-      metric("Students shown", student_count(data), "Distinct student IDs in filtered results"),
-      metric("No student payment", sum(data$student_payment %in% FALSE), "Account records with student payment = FALSE"),
-      metric("Positive balance", sum(data$has_balance %in% TRUE), "Account records with balance = TRUE")
+      metric("Students shown", student_count(data), "Students with a charge, payment, or other account transaction for the term, counted once after filtering."),
+      metric("No student payment", sum(data$student_payment %in% FALSE), "Account records where qualifying student payments total $0 or less after reversals."),
+      metric(
+        "Has balance",
+        sum(data$has_balance %in% TRUE),
+        "Account records with a balance above $0 for the selected term."
+      )
     )
   })
 
   output$canvas_table <- renderDT({
-    validate(need(!is.null(snapshot()), "Waiting for Canvas query results from Edify."))
     review_table(
       canvas_data(), canvas_flags,
       c("Student ID", "Section", "Term", "Course has activity", "Student has submitted work")
@@ -352,13 +351,12 @@ server <- function(input, output, session) {
   }, server = TRUE)
 
   output$account_table <- renderDT({
-    validate(need(!is.null(snapshot()), "Waiting for student account query results from Edify."))
     data <- account_data()
     data$housing_status[tolower(data$housing_status) %in% "false"] <- "No housing record"
     review_table(
       data, account_flags,
       c("Student ID", "Has charges", "Housing charges", "Student payment",
-        "Aid / exemption / contract", "Positive balance", "Housing record", "Housing status")
+        "Aid / exemption / contract", "Current balance", "Housing record", "Housing status")
     )
   }, server = TRUE)
 
