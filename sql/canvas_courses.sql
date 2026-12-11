@@ -1,9 +1,20 @@
-WITH current_terms AS (
+WITH term_sql AS (
+    SELECT term_id,
+           term_start_date,
+           term_end_date
+    FROM export.term
+    WHERE term_end_date::DATE >= CURRENT_DATE
+      AND term_id <> '999999'
+    ORDER BY term_end_date
+    LIMIT 1
+),
+
+    current_terms AS (
     SELECT t.id   AS enrollment_term_id,
            t.name AS term_desc
     FROM canvas_data_2.enrollment_terms t
              JOIN export.term et ON et.term_desc = t.name
-    WHERE et.is_current_term = TRUE
+    WHERE et.term_id = (SELECT term_id FROM term_sql)
 ),
 
      current_courses AS MATERIALIZED (

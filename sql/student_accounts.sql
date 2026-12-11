@@ -1,12 +1,24 @@
-WITH housing_status AS (
+WITH term_sql AS (
+    SELECT stvterm_code,
+           stvterm_start_date,
+           stvterm_end_date
+    FROM banner.stvterm
+    WHERE stvterm_end_date = (
+        SELECT MIN(stvterm_end_date)
+        FROM banner.stvterm
+        WHERE stvterm_end_date::DATE >= CURRENT_DATE
+          AND stvterm_code <> '999999'
+    )
+      AND stvterm_code <> '999999'
+),
+    housing_status AS (
     SELECT h.*,
            ROW_NUMBER() OVER (
                PARTITION BY student_id
                ORDER BY housing_status_date DESC
                ) AS rn
     FROM quad.student_term_housing h
-    LEFT JOIN export.term t ON h.term_id = t.term_id
-    WHERE is_current_term
+    WHERE h.term_id = (SELECT stvterm_code FROM term_sql)
 )
 SELECT b.spriden_id AS student_id,
        SUM(CASE WHEN c.tbbdetc_type_ind = 'C'
@@ -41,7 +53,6 @@ FROM banner.tbraccd a
                    ON b.spriden_id = d.student_id
                        AND a.tbraccd_term_code = d.term_id
                        AND d.rn = 1
-         LEFT JOIN export.term e ON e.term_id = a.tbraccd_term_code
-WHERE e.is_current_term
+WHERE a.tbraccd_term_code = (SELECT stvterm_code FROM term_sql)
 GROUP BY b.spriden_id, d.housing_status_desc
 ORDER BY student_id;
